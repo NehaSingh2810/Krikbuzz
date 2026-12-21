@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

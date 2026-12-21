@@ -1,0 +1,47 @@
+# G1: Horizontal WebSocket scaling across 2 Node instances via Redis Pub/Sub
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  app1:
+    build: .
+    environment:
+      - PORT=3001
+      - INSTANCE_ID=node-1
+      - REDIS_URL=redis://redis:6379
+      - SIMULATOR_ENABLED=true
+      - DB_PATH=/data/krikbuzz.db
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-prod}
+    volumes:
+      - shared_data:/data
+    depends_on:
+      - redis
+
+  app2:
+    build: .
+    environment:
+      - PORT=3001
+      - INSTANCE_ID=node-2
+      - REDIS_URL=redis://redis:6379
+      - SIMULATOR_ENABLED=false
+      - DB_PATH=/data/krikbuzz.db
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-prod}
+    volumes:
+      - shared_data:/data
+    depends_on:
+      - redis
+
+  proxy:
+    image: nginx:alpine
+    ports:
+      - "3001:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - app1
+      - app2
+
+volumes:
+  shared_data:

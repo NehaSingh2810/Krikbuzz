@@ -1,0 +1,20 @@
+{
+  "name": "krikbuzz-live-server",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test tests/*.test.js",
+    "test:load": "node tests/load-50-clients.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "ioredis": "^5.4.2",
+    "krikbuzz-live": "file:..",
+    "ws": "^8.18.0"
+  }
+}

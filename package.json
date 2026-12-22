@@ -10,7 +10,8 @@
     "dev:server": "npm run dev --prefix server",
     "dev:client": "npm run dev --prefix client",
     "test": "npm test --prefix server",
-    "test:load": "node server/tests/load-50-clients.js"
+    "test:load": "node server/tests/load-50-clients.js",
+    "test:verify": "node server/tests/verify-all.mjs"
   },
   "engines": {
     "node": ">=22.0.0"

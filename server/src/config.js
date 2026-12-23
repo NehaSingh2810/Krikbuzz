@@ -26,12 +26,14 @@ const detectedProvider = (() => {
   return 'local';
 })();
 
+const DEFAULT_JWT_SECRET = 'krikbuzz-dev-secret-change-in-production-9f8e7d6c5b4a';
+
 export const config = {
   port: parseIntEnv(process.env.PORT, 3001),
   host: process.env.HOST || '0.0.0.0',
   nodeEnv: process.env.NODE_ENV || 'development',
   instanceId: process.env.INSTANCE_ID || `node-${process.pid}-${crypto.randomBytes(2).toString('hex')}`,
-  jwtSecret: process.env.JWT_SECRET || 'krikbuzz-dev-secret-change-in-production-9f8e7d6c5b4a',
+  jwtSecret: process.env.JWT_SECRET || DEFAULT_JWT_SECRET,
   tokenTtlSeconds: parseIntEnv(process.env.TOKEN_TTL_SECONDS, 60 * 60 * 24 * 7), // 7 days
   adminEmail: (process.env.ADMIN_EMAIL || 'admin@krikbuzz.live').toLowerCase(),
   adminPassword: process.env.ADMIN_PASSWORD || 'Admin@1234',
@@ -61,3 +63,7 @@ export const config = {
   },
   clientDistPath: path.resolve(__dirname, '../../client/dist'),
 };
+
+if (config.nodeEnv === 'production' && config.jwtSecret === DEFAULT_JWT_SECRET) {
+  console.warn('[config] WARNING: Using default JWT_SECRET in production. Set JWT_SECRET in your environment.');
+}

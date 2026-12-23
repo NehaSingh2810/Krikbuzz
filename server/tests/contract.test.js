@@ -190,6 +190,10 @@ describe('Krikbuzz Live contract & integration tests', () => {
         replayedBalls.map((b) => b.seq),
         [3, 4, 5, 6]
       );
+      assert.ok(
+        replayedBalls.every((b) => b.replaying === true),
+        'Replayed balls must carry replaying: true to suppress delayed alerts'
+      );
 
       // Now simulate live ball #7
       await jsonReq('/api/matches/demo/simulate', {
@@ -199,8 +203,32 @@ describe('Krikbuzz Live contract & integration tests', () => {
       });
 
       await waitFor(() => messages.some((m) => m.type === 'ball' && m.seq === 7));
+      const liveBall = messages.find((m) => m.type === 'ball' && m.seq === 7);
+      assert.ok(!liveBall.replaying, 'Live balls must not be flagged as replaying');
       const allBallSeqs = messages.filter((m) => m.type === 'ball').map((b) => b.seq);
       assert.deepEqual(allBallSeqs, [3, 4, 5, 6, 7]);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('M3 resilience: stale since > server max seq emits sync_reset and still delivers live balls', async () => {
+    const { ws, messages } = await openWs('?matchId=demo&since=9999');
+    try {
+      await waitFor(() => messages.some((m) => m.type === 'replay_complete'));
+      const syncReset = messages.find((m) => m.type === 'sync_reset');
+      assert.ok(syncReset, 'Expected sync_reset when since exceeds current max seq');
+      assert.equal(syncReset.previousSince, 9999);
+
+      const sim = await jsonReq('/api/matches/demo/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { event: 1 },
+      });
+      const liveSeq = sim.data.ball.seq;
+      await waitFor(() => messages.some((m) => m.type === 'ball' && m.seq === liveSeq));
+      const received = messages.find((m) => m.type === 'ball' && m.seq === liveSeq);
+      assert.equal(received.seq, liveSeq);
     } finally {
       ws.close();
     }

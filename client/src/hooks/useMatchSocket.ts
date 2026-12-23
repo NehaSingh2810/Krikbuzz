@@ -77,6 +77,7 @@ export function useMatchSocket(
   const reconnectTimerRef = useRef<number | null>(null);
   const backoffRef = useRef<number>(600);
   const isReconnectRef = useRef<boolean>(false);
+  const isReplayingRef = useRef<boolean>(false);
   const flashTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const optionsRef = useRef(options);
@@ -136,8 +137,10 @@ export function useMatchSocket(
     const params = new URLSearchParams({ matchId });
     if (isReconnectRef.current && lastSeqRef.current > 0) {
       params.set('since', String(lastSeqRef.current));
+      isReplayingRef.current = true;
       setConnectionState('replaying');
     } else {
+      isReplayingRef.current = false;
       setConnectionState('connecting');
     }
 
@@ -180,7 +183,18 @@ export function useMatchSocket(
           return;
         }
 
+        if (msg.type === 'sync_reset') {
+          const nextLastSeq = Math.max(0, Number(msg.lastSeq || 0));
+          lastSeqRef.current = nextLastSeq;
+          isReconnectRef.current = false;
+          // Refresh feed from snapshot on next reload if needed, keep current scoreboard
+          showToast('info', 'Scoreboard Resynced', 'Match sequence was reset on the server — synced to live.');
+          return;
+        }
+
         if (msg.type === 'replay_complete') {
+          isReplayingRef.current = false;
+          isReconnectRef.current = false;
           setReplayedCount(Number(msg.replayedCount || 0));
           setConnectionState('live');
           if (Number(msg.replayedCount || 0) > 0) {
@@ -214,7 +228,7 @@ export function useMatchSocket(
             });
 
             // Only fire live celebration effects after replay finishes
-            if (!msg.replaying) {
+            if (!msg.replaying && !isReplayingRef.current) {
               if (ball.isWicket) {
                 triggerFlash('wicket');
                 showToast(

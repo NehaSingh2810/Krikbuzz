@@ -4,6 +4,11 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   app1:
     build: .
@@ -17,7 +22,8 @@ services:
     volumes:
       - shared_data:/data
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
 
   app2:
     build: .
@@ -31,7 +37,8 @@ services:
     volumes:
       - shared_data:/data
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
 
   proxy:
     image: nginx:alpine

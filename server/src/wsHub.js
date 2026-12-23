@@ -153,6 +153,8 @@ export function createWsHub({ server, db, pubsub, getMatchSnapshot }) {
     // Step 1: Send authoritative initial snapshot (scoreboard, summaries, recent chat, leaderboard)
     try {
       const snapshot = getMatchSnapshot(matchId);
+      const currentMaxSeq = Math.max(0, Number(snapshot.scoreboard?.lastSeq || 0));
+
       sendJson(ws, {
         type: 'snapshot',
         matchId,
@@ -163,20 +165,41 @@ export function createWsHub({ server, db, pubsub, getMatchSnapshot }) {
 
       // Step 2: If client provided ?since=<seq>, strictly replay every missed ball in order
       if (sinceSeq !== null) {
-        const missedBalls = db.getBallsSince(matchId, sinceSeq);
-        for (const ball of missedBalls) {
-          sendBallToClient(client, ball);
+        if (sinceSeq > currentMaxSeq) {
+          // Guard: DB was reset or client holds a stale seq ahead of server head.
+          // Reset cursor so future live deliveries are never silently dropped.
+          client.lastSentSeq = currentMaxSeq;
+          sendJson(ws, {
+            type: 'sync_reset',
+            matchId,
+            previousSince: sinceSeq,
+            lastSeq: currentMaxSeq,
+          });
+          sendJson(ws, {
+            type: 'replay_complete',
+            matchId,
+            since: sinceSeq,
+            replayedCount: 0,
+            lastSeq: currentMaxSeq,
+            reset: true,
+          });
+        } else {
+          const missedBalls = db.getBallsSince(matchId, sinceSeq);
+          for (const ball of missedBalls) {
+            // Tag replayed deliveries so clients suppress live alerts/chimes for old events
+            sendBallToClient(client, { ...ball, replaying: true });
+          }
+          sendJson(ws, {
+            type: 'replay_complete',
+            matchId,
+            since: sinceSeq,
+            replayedCount: missedBalls.length,
+            lastSeq: client.lastSentSeq,
+          });
         }
-        sendJson(ws, {
-          type: 'replay_complete',
-          matchId,
-          since: sinceSeq,
-          replayedCount: missedBalls.length,
-          lastSeq: client.lastSentSeq,
-        });
       } else {
         // Keep lastSentSeq synced to current match head if client joined fresh without replay
-        client.lastSentSeq = Math.max(0, Number(snapshot.scoreboard?.lastSeq || 0));
+        client.lastSentSeq = currentMaxSeq;
       }
 
       // Step 3: Drain any live events buffered during replay (strictly after missed balls, deduped!)

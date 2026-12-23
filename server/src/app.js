@@ -14,7 +14,7 @@ import {
 import { createPubSub } from './pubsub.js';
 import { createWsHub } from './wsHub.js';
 import { createMatchSimulator } from './simulator.js';
-import { SlidingWindowRateLimiter } from './rateLimiter.js';
+import { createRateLimiter } from './rateLimiter.js';
 import { answerMatchQuestion, getAiStatus, moderateChat } from './aiService.js';
 
 export async function createApp(overrides = {}) {
@@ -34,10 +34,13 @@ export async function createApp(overrides = {}) {
     getUserById: (id) => db.getUserById(id),
     jwtSecret: cfg.jwtSecret,
   });
-  const chatRateLimiter = new SlidingWindowRateLimiter({
-    maxRequests: cfg.chatRateLimit?.maxMessages ?? 5,
-    windowMs: cfg.chatRateLimit?.windowMs ?? 10_000,
-  });
+  const chatRateLimiter =
+    overrides.chatRateLimiter ||
+    (await createRateLimiter({
+      redisUrl: cfg.redisUrl,
+      maxRequests: cfg.chatRateLimit?.maxMessages ?? 5,
+      windowMs: cfg.chatRateLimit?.windowMs ?? 10_000,
+    }));
 
   function formatMatchCard(match) {
     const cycle = Number(match.current_cycle || 1);
@@ -116,6 +119,7 @@ export async function createApp(overrides = {}) {
       status: 'ok',
       instanceId: pubsub.instanceId,
       ws: wsHub.getStats(),
+      rateLimiter: { mode: chatRateLimiter.mode },
       ai: getAiStatus(),
       simulator: {
         enabled: cfg.simulatorEnabled,
@@ -338,7 +342,7 @@ export async function createApp(overrides = {}) {
 
     // Rate limit pre-check: 5 accepted messages per 10 seconds per user
     const rateKey = `${req.user.id}:${match.id}`;
-    const peekResult = chatRateLimiter.peek(rateKey);
+    const peekResult = await chatRateLimiter.peek(rateKey);
     if (!peekResult.allowed) {
       res.set('Retry-After', String(peekResult.retryAfterSeconds));
       return res.status(429).json({
@@ -359,7 +363,7 @@ export async function createApp(overrides = {}) {
     }
 
     // Consume rate-limit slot for approved message
-    const limitResult = chatRateLimiter.check(rateKey);
+    const limitResult = await chatRateLimiter.check(rateKey);
     if (!limitResult.allowed) {
       res.set('Retry-After', String(limitResult.retryAfterSeconds));
       return res.status(429).json({
@@ -525,6 +529,7 @@ export async function createApp(overrides = {}) {
   async function close() {
     simulator.stopAll();
     await wsHub.close();
+    await chatRateLimiter.close?.();
     await pubsub.close();
     await new Promise((resolve) => server.close(() => resolve()));
     if (!overrides.db) db.close();

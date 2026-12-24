@@ -346,7 +346,12 @@ try {
     return `cycle 1 -> cycle 2 cleanly, seq ${beforeMax} -> ${maxSeq}, 2x3 highlights`;
   });
 
-  await check('Push subscription endpoint', async () => {
+  await check('Push public-key & subscription endpoints', async () => {
+    const k = await req('/api/push/public-key');
+    assert.equal(k.status, 200);
+    assert.equal(k.json.vapidEnabled, true);
+    assert.ok(k.json.publicKey && k.json.publicKey.length > 10);
+
     const r = await req('/api/push/subscribe', {
       method: 'POST',
       token: fanToken,
@@ -354,7 +359,7 @@ try {
     });
     assert.equal(r.status, 201);
     assert.equal(r.json.subscribed, true);
-    return '201 subscribed';
+    return 'VAPID public key + 201 subscribed';
   });
 
   await check('50 concurrent WS clients live fan-out < 1000ms', async () => {

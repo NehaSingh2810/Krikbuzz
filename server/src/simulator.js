@@ -171,7 +171,7 @@ function generateDeliveryOutcome(forcedEvent = null) {
   }
 }
 
-export function createMatchSimulator({ db, wsHub, intervalMs = 2500, autoStartDemo = true }) {
+export function createMatchSimulator({ db, wsHub, pushService = null, intervalMs = 2500, autoStartDemo = true }) {
   const timers = new Map();
   const loopResetTimers = new Map();
   const pausedMatches = new Set();
@@ -535,6 +535,9 @@ export function createMatchSimulator({ db, wsHub, intervalMs = 2500, autoStartDe
     // Async background enrichment (does NOT block live feed!)
     setImmediate(() => {
       enrichCommentaryAsync(matchId, savedBall);
+      if (savedBall.isWicket && pushService?.sendWicketPush) {
+        pushService.sendWicketPush({ matchId, ball: savedBall }).catch(() => {});
+      }
     });
 
     // If innings ended, generate & broadcast G2 AI summary with 3 highlights asynchronously

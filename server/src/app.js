@@ -16,6 +16,7 @@ import { createWsHub } from './wsHub.js';
 import { createMatchSimulator } from './simulator.js';
 import { createRateLimiter } from './rateLimiter.js';
 import { answerMatchQuestion, getAiStatus, moderateChat } from './aiService.js';
+import { createPushService } from './pushService.js';
 
 export async function createApp(overrides = {}) {
   const cfg = { ...defaultConfig, ...overrides };
@@ -94,10 +95,20 @@ export async function createApp(overrides = {}) {
     };
   }
 
+  const pushService =
+    overrides.pushService ||
+    createPushService({
+      publicKey: cfg.vapid?.publicKey || '',
+      privateKey: cfg.vapid?.privateKey || '',
+      subject: cfg.vapid?.subject || 'mailto:alerts@krikbuzz.live',
+      db,
+    });
+
   const wsHub = createWsHub({ server, db, pubsub, getMatchSnapshot });
   const simulator = createMatchSimulator({
     db,
     wsHub,
+    pushService,
     intervalMs: cfg.simulatorIntervalMs,
     autoStartDemo: Boolean(cfg.simulatorEnabled),
   });
@@ -127,6 +138,7 @@ export async function createApp(overrides = {}) {
         intervalMs: cfg.simulatorIntervalMs,
       },
       pushSubscriptions: db.countPushSubscriptions(),
+      push: pushService.status(),
     });
   });
 
@@ -485,8 +497,16 @@ export async function createApp(overrides = {}) {
   });
 
   // -------------------------------------------------------------------------
-  // Bonus: Push notification subscriptions for wickets
+  // Bonus: Push notification subscriptions for wickets (VAPID Web Push)
   // -------------------------------------------------------------------------
+  app.get('/api/push/public-key', (_req, res) => {
+    res.json({
+      publicKey: pushService.getPublicKey(),
+      vapidEnabled: true,
+      persistent: pushService.isPersistent(),
+    });
+  });
+
   app.post('/api/push/subscribe', auth.optionalAuth, (req, res) => {
     const { endpoint, keys } = req.body || {};
     if (!endpoint || typeof endpoint !== 'string') {

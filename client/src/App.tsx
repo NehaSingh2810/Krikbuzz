@@ -87,6 +87,17 @@ export function App() {
     setUser(null);
   };
 
+  const urlBase64ToUint8Array = (base64String: string) => {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replaceAll('-', '+').replaceAll('_', '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  };
+
   const togglePushAlerts = async () => {
     if (!('Notification' in window)) return;
     if (pushEnabled) {
@@ -97,16 +108,44 @@ export function App() {
       const perm = await Notification.requestPermission();
       if (perm === 'granted') {
         setPushEnabled(true);
-        // Save logical subscription marker to backend
-        api
-          .subscribePush(
-            { endpoint: `browser-local://${user?.id || 'guest'}-${Date.now()}` },
-            token
-          )
-          .catch(() => {});
+        let subscribedViaPushManager = false;
+        // Try true closed-tab VAPID PushManager subscription first
+        if ('serviceWorker' in navigator && 'PushManager' in window) {
+          try {
+            const { publicKey } = await api.getPushPublicKey();
+            const reg = await navigator.serviceWorker.ready;
+            const existing = await reg.pushManager.getSubscription();
+            const sub =
+              existing ||
+              (await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(publicKey),
+              }));
+            const subJson = sub.toJSON();
+            if (subJson.endpoint) {
+              await api.subscribePush(
+                { endpoint: subJson.endpoint, keys: (subJson.keys as Record<string, string>) || {} },
+                token
+              );
+              subscribedViaPushManager = true;
+            }
+          } catch {
+            // Fall back gracefully to live in-tab Notification API marker below
+          }
+        }
+        if (!subscribedViaPushManager) {
+          api
+            .subscribePush(
+              { endpoint: `browser-local://${user?.id || 'guest'}-${Date.now()}` },
+              token
+            )
+            .catch(() => {});
+        }
         triggerWicketNotification(
           'Krikbuzz Live Alerts Active',
-          'You will be notified the instant a wicket falls!'
+          subscribedViaPushManager
+            ? 'Background wicket push alerts enabled — even if you close this tab!'
+            : 'You will be notified the instant a wicket falls!'
         );
       }
     } catch {

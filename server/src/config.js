@@ -45,6 +45,11 @@ export const config = {
   simulatorIntervalMs: Math.max(500, Math.min(3000, parseIntEnv(process.env.SIMULATOR_INTERVAL_MS, 2500))),
   demoOversPerInnings: Math.max(2, parseIntEnv(process.env.DEMO_OVERS_PER_INNINGS, 5)),
   redisUrl: process.env.REDIS_URL || '',
+  vapid: {
+    publicKey: process.env.VAPID_PUBLIC_KEY || '',
+    privateKey: process.env.VAPID_PRIVATE_KEY || '',
+    subject: process.env.VAPID_SUBJECT || 'mailto:alerts@krikbuzz.live',
+  },
   ai: {
     provider: detectedProvider,
     timeoutMs: parseIntEnv(process.env.AI_TIMEOUT_MS, 6000),

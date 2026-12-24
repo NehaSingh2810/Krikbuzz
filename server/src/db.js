@@ -134,6 +134,8 @@ export function createDatabase(dbPath = config.dbPath) {
         keys_json = excluded.keys_json
     `),
     countPushSubs: db.prepare('SELECT COUNT(*) AS count FROM push_subscriptions'),
+    listPushSubs: db.prepare('SELECT id, user_id, endpoint, keys_json, created_at FROM push_subscriptions'),
+    deletePushSub: db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?'),
   };
 
   return {
@@ -372,6 +374,18 @@ export function createDatabase(dbPath = config.dbPath) {
     },
     countPushSubscriptions() {
       return Number(stmts.countPushSubs.get()?.count || 0);
+    },
+    listPushSubscriptions() {
+      return stmts.listPushSubs.all().map((row) => ({
+        id: row.id,
+        userId: row.user_id,
+        endpoint: row.endpoint,
+        keys: safeParseJson(row.keys_json, {}),
+        createdAt: row.created_at,
+      }));
+    },
+    deletePushSubscription(endpoint) {
+      stmts.deletePushSub.run(endpoint);
     },
   };
 }

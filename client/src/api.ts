@@ -149,6 +149,11 @@ export const api = {
       token
     ),
 
+  getPushPublicKey: () =>
+    request<{ publicKey: string; vapidEnabled: boolean; persistent: boolean }>(
+      '/api/push/public-key'
+    ),
+
   subscribePush: (subscription: { endpoint: string; keys?: Record<string, string> }, token?: string | null) =>
     request<{ subscribed: boolean }>(
       '/api/push/subscribe',

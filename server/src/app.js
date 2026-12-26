@@ -530,6 +530,16 @@ export async function createApp(overrides = {}) {
       if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) return next();
       res.sendFile(path.join(clientDist, 'index.html'));
     });
+  } else {
+    app.get('/', (_req, res) => {
+      res.json({
+        status: 'ok',
+        service: 'Krikbuzz Live API',
+        health: '/api/health',
+        matches: '/api/matches',
+        ws: '/ws?matchId=demo',
+      });
+    });
   }
 
   // Error handler

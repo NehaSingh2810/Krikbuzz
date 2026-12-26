@@ -2,165 +2,153 @@
 
 A real-time, mobile-first cricket match centre with AI commentary, grounded match Q&A, over-by-over predictions, live leaderboard, AI-moderated fan chat, resilient WebSocket replay, offline PWA scorecard, closed-tab VAPID wicket push alerts, and voice "Ask the Match".
 
-## Features Built
-
-### Mandatory (M1–M7)
-- **M1 · Auth & Roles**: Secure `scrypt` password hashing (per-user random salt + `timingSafeEqual`), HMAC-SHA256 Bearer JWT auth, server-enforced `fan` and `admin` roles (`POST /api/auth/signup` always forces `fan`; `POST /api/matches/:id/simulate` returns `401` unauthenticated, `403` for `fan`). Logs a production startup warning if `NODE_ENV=production` uses the default dev `JWT_SECRET`.
-- **M2 · Live Sequenced Feed**: Persistent SQLite (`node:sqlite`, WAL mode) storage with strictly monotonic `seq` per match (preserved even as the `demo` match loops across cycles). Scoreboard computes exact runs, wickets, overs (**legal balls only** — wides and no-balls never increment over ball counts), extras breakdown, batters/bowlers, fall of wickets, and run rate to the ball.
-- **M3 · Realtime & Replay**: Native `ws` WebSocket hub at `/ws?matchId=<id>&since=<seq>`. Pre-serialized JSON fan-out delivers live balls to 50+ concurrent clients in well under 1 s (`25–96 ms` measured). Reconnecting clients send `since=<lastSeq>` and receive every missed ball strictly in ascending order with `replaying: true` (suppressing delayed wicket/six/four chimes and notifications) **before** live balls, using per-socket buffering and `seq` deduplication. Stale `since > maxSeq` triggers a `sync_reset` so future live balls are never silently dropped.
-- **M4 · Predictions & Leaderboard**: Predict `0-5`, `6-10`, or `11+` runs for any upcoming over. Locked immediately on the first ball of that over (`409`), one prediction per fan per over (`UNIQUE` constraint + `409`), scored immediately on over completion (**10 pts** exact, **3 pts** adjacent, **0 pts** opposite), with live WebSocket leaderboard updates.
-- **M5 · Fan Chat**: Realtime WebSocket chat per match, **5 messages per 10 seconds** sliding-window rate limit (`HTTP 429` with `Retry-After`) — backed by **shared Redis sorted sets** when `REDIS_URL` is configured (so limits hold across `app1` and `app2`) or in-memory otherwise — and AI moderation blocking English + Hinglish abuse/slurs/harassment/threats/spam (`HTTP 422` without burning a valid message slot).
-- **M6 · Grounded AI**:
-  - **(a) Non-blocking commentary**: Instant broadcast line stored & pushed immediately so the live feed is never blocked. When an LLM key is configured, an async `setImmediate` worker generates a single crisp commentary line from the ball JSON only and pushes a `type: "commentary"` update.
-  - **(b) Ask the Match**: Computes authoritative stats directly from SQLite. Out-of-scope questions (weather, salary, tickets, schedules, gossip) are explicitly refused. When an LLM key is set, a post-generation **numeric verifier** checks every number in the LLM output against the facts JSON and falls back to the deterministic DB engine if any ungrounded number appears.
-- **M7 · Product Quality**: Mobile-first Stadium Broadcast dark UI (390 px phone + widescreen desktop desk), tabular numerals, loading/empty/error states, ARIA live regions/tabs/dialogs, Escape-key modal handling, keyboard focus rings.
-
-### Good to Have (G1–G2)
-- **G1 · Redis Pub/Sub Scaling**: Dual-mode pub/sub adapter ([pubsub.js](server/src/pubsub.js)) and shared Redis rate limiter ([rateLimiter.js](server/src/rateLimiter.js)). Set `REDIS_URL` to fan out WebSocket events and enforce global chat rate limits across 2+ Node instances. Includes [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml) (with Redis `healthcheck`), and hardened [nginx.conf](nginx.conf) (`Upgrade`, `proxy_read_timeout` / `proxy_send_timeout 86400`, `X-Forwarded-*`).
-- **G2 · AI Innings Summary**: Automatically generates and broadcasts an innings recap with **3 grounded highlights** asynchronously when each innings finishes.
-
-### Bonus (+30)
-- **Wicket Push Notifications (In-Tab + Closed-Tab VAPID)**: `web-push` VAPID service ([pushService.js](server/src/pushService.js)) with `GET /api/push/public-key`, `POST /api/push/subscribe`, automatic pruning of expired `404`/`410` subscriptions, async non-blocking dispatch on wickets, Service Worker `push` / `notificationclick` handlers, in-tab `Notification` API fallback, and optional Web Audio stadium chime toggle.
-- **Offline PWA Scorecard**: `manifest.webmanifest`, `sw.js` Service Worker caching app shell and `/api/matches/*` responses, plus `localStorage` snapshot fallback and offline banner.
-- **Voice "Ask the Match"**: Web Speech API (`SpeechRecognition`) microphone input inside the Ask AI panel with optional `speechSynthesis` read-aloud toggle.
+- **Repository**: https://github.com/NehaSingh2810/Krikbuzz
+- **Live Backend API**: https://krikbuzz-5vnu.onrender.com (`/api/health` → `{"status":"ok"}`, `wss://krikbuzz-5vnu.onrender.com/ws?matchId=demo`)
+- **Live Frontend**: Set `VITE_API_URL=https://krikbuzz-5vnu.onrender.com` in your Vercel project and redeploy (or run single-origin via Docker/Render Blueprint using [render.yaml](render.yaml)).
+- **Architecture**: See [ARCHITECTURE.md](ARCHITECTURE.md) for system diagrams, WS replay flow, ER/data model, trade-offs, and 100k-fan scaling analysis.
 
 ---
 
-## Architecture
-
-```text
-Browser / Mobile PWA (React 19 + Vite + Tailwind v4 + Service Worker)
-        │ REST (Bearer JWT)         │ WebSocket (/ws?matchId=demo&since=<seq>)
-        ▼                           ▼
-Nginx Proxy ──► Express API + Native ws Hub (Node.js 22) ◄──► Redis (Pub/Sub + Rate Limiter, G1)
-                      │              ├──► Ball Simulator (always-live `demo`, ~2.5s/ball, monotonic seq)
-                      │              ├──► Async AI Service (Gemini / Groq / OpenAI / OpenRouter + fallback)
-                      │              └──► Async Web Push (VAPID wicket alerts, auto-prunes 404/410)
-                      ▼
-SQLite (node:sqlite, WAL mode): users, matches, balls, predictions, chat_messages, innings_summaries, push_subscriptions
-```
-
-### Reconnect Replay Flow (M3)
-
-```mermaid
-sequenceDiagram
-    participant C as Client (lastSeq=10)
-    participant H as WS Hub (/ws)
-    participant D as SQLite (balls)
-    C->>H: Connect ?matchId=demo&since=10
-    H->>H: Mark replaying=true, start pendingQueue
-    H-->>C: snapshot (latest scoreboard, chat, leaderboard)
-    alt since > currentMaxSeq (e.g. DB reset)
-        H-->>C: sync_reset (lastSeq=currentMaxSeq)
-        H-->>C: replay_complete (replayedCount=0, reset=true)
-    else normal catch-up
-        H->>D: SELECT * FROM balls WHERE seq > 10 ORDER BY seq ASC
-        D-->>H: Balls 11, 12
-        H-->>C: ball #11 (replaying: true)
-        H-->>C: ball #12 (replaying: true)
-        H-->>C: replay_complete (replayedCount=2, lastSeq=12)
-    end
-    H->>H: Drain pendingQueue (deduped by seq), mark replaying=false
-    H-->>C: ball #13 (live — triggers toast/chime/push)
-```
-
----
-
-## Quick Start
+## Setup
 
 Requires **Node.js 22+**.
 
 ```bash
-# 1. Install dependencies
+# 1. Install server & client dependencies
 npm run install:all
 
-# 2. (Optional) Configure environment
+# 2. Configure environment (optional — sensible defaults work out of the box)
 cp .env.example .env
 
 # 3. Build the React PWA frontend
 npm run build
 
-# 4. Start the server (serves API + WebSocket + built PWA on http://localhost:3001)
+# 4. Start the server (serves UI + REST API + /ws on http://localhost:3001)
 npm start
 ```
 
-### Default Seeded Accounts
-- **Admin**: `admin@krikbuzz.live` / `Admin@1234` (configurable via `ADMIN_EMAIL` / `ADMIN_PASSWORD`)
-- **Fans**: Sign up via the UI or `POST /api/auth/signup` (always receives role `fan`).
-
-### Enabling Live LLM & Persistent Push Keys (Optional)
-Set any one LLM key in `.env`:
-- `GEMINI_API_KEY` (default model: `gemini-2.0-flash`)
-- `GROQ_API_KEY` (default model: `llama-3.3-70b-versatile`)
-- `OPENAI_API_KEY` (default model: `gpt-4o-mini`)
-- `OPENROUTER_API_KEY` (default model: `google/gemini-2.0-flash-001`)
-
-Without a key, Krikbuzz Live runs in `deterministic-grounded` mode so every contract endpoint, commentary line, moderation check (`422`), innings summary, and Ask the Match query works offline with zero hallucinations.
-
-For restart-persistent closed-tab Web Push notifications:
+For development (hot reload):
 ```bash
-npx web-push generate-vapid-keys
+npm run dev:server   # API + WebSocket on http://localhost:3001
+npm run dev:client   # Vite dev server on http://localhost:5173 (proxies /api and /ws)
 ```
-Add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` to `.env` (otherwise ephemeral keys are generated automatically on startup).
+
+For 2-instance Redis pub/sub scaling (**G1**):
+```bash
+docker compose up --build
+```
+Starts Redis (with healthcheck), `app1` (running the simulator), `app2` (subscribed via Redis pub/sub & sharing the Redis chat rate limiter), and Nginx load balancing HTTP + WebSockets on `http://localhost:3001`.
 
 ---
 
-## Required API & WebSocket Contract
+## `.env.example`
+
+All variables are documented in [.env.example](.env.example). No real secrets are committed.
+
+| Group | Variables | Purpose |
+| --- | --- | --- |
+| Server | `PORT`, `HOST`, `NODE_ENV`, `INSTANCE_ID` | HTTP/WS port binding and cluster node identity |
+| Auth | `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` | Bearer JWT signing & seeded admin account |
+| Database | `DB_PATH` | SQLite database file path (`node:sqlite`, WAL mode) |
+| Simulator | `SIMULATOR_ENABLED`, `SIMULATOR_INTERVAL_MS`, `DEMO_OVERS_PER_INNINGS` | Always-live `demo` match (default `2500 ms`/ball, loops forever) |
+| Scaling (G1) | `REDIS_URL` | Optional Redis pub/sub & shared chat rate limiter |
+| AI (M6) | `AI_PROVIDER`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `AI_TIMEOUT_MS` | Optional LLM provider (auto-detected; falls back to grounded DB mode if unset) |
+| Web Push (Bonus) | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Optional persistent closed-tab wicket push keys (`npx web-push generate-vapid-keys`) |
+| Frontend (split deploy) | `VITE_API_URL`, `VITE_WS_URL` | Set on Vercel when frontend and backend are hosted separately |
+
+---
+
+## Test Logins
+
+| Role | Email | Password | Capabilities |
+| --- | --- | --- | --- |
+| **Admin** *(seeded)* | `admin@krikbuzz.live` | `Admin@1234` *(overridable via `ADMIN_PASSWORD`)* | Full access + `POST /api/matches/:id/simulate` & Admin Match Controls UI |
+| **Fan** *(signup)* | Create any account via UI or `POST /api/auth/signup` | Any 6+ chars | Predictions, leaderboard, fan chat, Ask the Match (server always forces `role: "fan"`) |
+
+---
+
+## Feature Status
+
+### Mandatory (M1–M7)
+| ID | Requirement | Status | Implementation |
+| --- | --- | --- | --- |
+| **M1** | Auth & server-enforced roles (`fan`, `admin`) | Done | `scrypt` + `timingSafeEqual`, HMAC-SHA256 Bearer JWT, signup forces `fan`, `/simulate` enforces `401`/`403`/`200` |
+| **M2** | Live sequenced feed & exact scoreboard | Done | Monotonic `seq` across infinite `cycle` loops; runs, wickets, **legal balls only** overs, run rate, extras, FOW |
+| **M3** | Realtime WS (`< 1 s` for 50 clients) & reconnect replay | Done | `50/50` clients delivered in **`11–20 ms`**; `?since=<seq>` replays missed balls (`replaying: true`) before live ones, dedupes by `seq`, handles stale `since > maxSeq` with `sync_reset` |
+| **M4** | Predictions (`0-5`, `6-10`, `11+`), lock, scoring, leaderboard | Done | Locked on first ball (`409`), `UNIQUE` one per fan per over (`409`), scored on over end (`10` exact / `3` adjacent / `0` opposite), live WS leaderboard |
+| **M5** | Fan chat (realtime, 5/10s limit, AI moderation `422`) | Done | Realtime WS, `5 msgs / 10s` sliding-window (`429` + `Retry-After`) in memory or shared Redis sorted set, EN + Hinglish abuse blocked (`422` without burning slot) |
+| **M6a** | Non-blocking 1-line ball commentary | Done | Instant line broadcast first; async `setImmediate` LLM upgrade pushed via `type: "commentary"` |
+| **M6b** | Grounded "Ask the match" + refusals | Done | DB-computed facts, out-of-scope refusals, post-generation numeric verifier with deterministic fallback |
+| **M7** | Responsive mobile UI, states, a11y | Done | Mobile-first Stadium Broadcast dark UI (390 px + desktop desk), loading/empty/error states, ARIA tabs/dialogs/live regions, Escape-key close |
+
+### Good to Have (G1–G2)
+| ID | Requirement | Status | Notes |
+| --- | --- | --- | --- |
+| **G1** | Scale WS hub across 2 instances with Redis pub/sub | Done | Dual-mode pub/sub + shared Redis rate limiter + [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml) (healthcheck), [nginx.conf](nginx.conf); verified via mock Redis tests |
+| **G2** | AI innings summary with 3 highlights | Done | Generated asynchronously on innings 1 & 2 end, persisted and broadcast via WS (`2×3` highlights verified) |
+
+### Bonus (+30)
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Wicket push notifications | Done | VAPID `web-push` (`GET /api/push/public-key`, `POST /api/push/subscribe`, auto-prunes `404`/`410`) + in-tab `Notification` API + optional Web Audio chime |
+| Offline PWA scorecard | Done | `manifest.webmanifest`, `sw.js` Service Worker caching app shell & `/api/matches/*`, `localStorage` offline snapshot + offline banner |
+| Voice "Ask the match" | Done | Web Speech API (`SpeechRecognition`) mic input + optional `speechSynthesis` read-aloud toggle |
+
+---
+
+## Required Endpoints (Kept Exact)
 
 | Method | Endpoint | Auth | Response |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | Public | `{ "status": "ok" }` |
-| `GET` | `/api/system/status` | Public | WS stats, pub/sub mode, rate limiter mode, AI & push status |
-| `POST` | `/api/auth/signup` | Public | `201 { "token", "user" }` (role always `fan`) |
+| `POST` | `/api/auth/signup` | Public | `201 { "token", "user" }` (`role` always `fan`) |
 | `POST` | `/api/auth/login` | Public | `200 { "token", "user" }` |
 | `GET` | `/api/matches` | Public | `{ "matches": [...] }` |
-| `GET` | `/api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` (all balls with `seq > since`, ascending) |
-| `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Replay missed `{ "type": "ball", "seq": ... }` then live |
+| `GET` | `/api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` (ascending, strictly `seq > since`) |
+| `WS` | `/ws?matchId=<id>&since=<seq>` | Public | JSON messages with `"type": "ball"` and increasing integer `"seq"` |
 | `POST` | `/api/matches/:id/predictions` | Bearer | `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`) |
 | `GET` | `/api/matches/:id/leaderboard` | Public | `{ "leaderboard": [...] }` |
-| `POST` | `/api/matches/:id/chat` | Bearer | `201` ok · `422` moderated · `429` rate limited (5/10s) |
+| `POST` | `/api/matches/:id/chat` | Bearer | `201` ok · `422` moderated · `429` rate limited (`5/10s`) |
 | `POST` | `/api/matches/:id/ask` | Optional | `{ "answer", "grounded", "refused", "sources" }` |
-| `POST` | `/api/matches/:id/simulate` | Admin | `401` no token · `403` fan · `200` simulated |
-| `GET` | `/api/push/public-key` | Public | `{ "publicKey", "vapidEnabled", "persistent" }` |
-| `POST` | `/api/push/subscribe` | Optional | `201 { "subscribed": true, "id" }` |
+| `POST` | `/api/matches/:id/simulate` | Admin | `401` unauthenticated · `403` `fan` · `200` simulated |
+
+Additional helper endpoints: `GET /api/auth/me`, `GET /api/matches/:id`, `GET /api/matches/:id/predictions/me`, `GET /api/matches/:id/chat`, `GET /api/system/status`, `GET /api/push/public-key`, `POST /api/push/subscribe`.
 
 ---
 
-## Testing & Verified Results
+## Testing & Verification
 
 ```bash
-# Unit, contract, G1 pub/sub + Redis rate limiter, G2 innings summary, VAPID push, and 50-client WS tests
-npm test
-
-# Full 14-check end-to-end verification script (auto-sim, PWA assets, loop cycle 1→2, moderation, 50-client WS)
-npm run test:verify
-
-# Standalone 50-client load probe against a running server
-npm run test:load
+npm run build --prefix client   # TypeScript + Vite production build (0 errors)
+npm test --prefix server        # 17/17 unit, contract, G1 pub/sub + rate limiter, G2 summary, VAPID push tests
+npm run test:verify             # 14/14 end-to-end checks incl. loop cycle 1->2 & 50-client WS fan-out
+npm run test:load               # Standalone 50-client load probe (set BASE_URL & WS_URL for remote hosts)
 ```
 
-| Suite | Result |
-| --- | --- |
-| `npm run build --prefix client` | Passed (`0` errors, JS `91.85 kB` gzip) |
-| `npm test --prefix server` | **17/17 passed, 0 failed** |
-| `npm run test:verify` | **14/14 passed, 0 failed** (`50/50` WS clients delivered in `25–96 ms`) |
-
-## Scaling Across 2 Instances (G1)
-
-```bash
-docker compose up --build
-```
-Launches Redis (with healthcheck), two Krikbuzz Live nodes (`node-1` running the simulator, `node-2` consuming via Redis pub/sub and sharing the Redis chat rate limiter), and Nginx load balancing HTTP + WebSockets on `http://localhost:3001`.
+Latest verified results (commit `6d1415a`):
+- Client build: **PASS** (`0` errors, JS `91.93 kB` gzip)
+- Backend unit/contract suite: **17/17 passed, 0 failed**
+- End-to-end verification: **14/14 passed, 0 failed** (`50/50` WS clients delivered in **`11–20 ms`**)
 
 ---
 
-## Walkthrough Notes
+## AI Usage Log
 
-1. **How does a reconnecting fan get missed balls?**
-   The client tracks its highest received `seq` in memory and `localStorage`. On reconnect, it opens `/ws?matchId=<id>&since=<lastSeq>`. The hub marks the socket `replaying = true`, buffers live arrivals into `pendingQueue`, streams every stored ball with `seq > lastSeq` from SQLite (`idx_balls_match_seq`) in ascending order tagged with `replaying: true` (so the UI suppresses stale wicket/six alerts), sends `replay_complete`, then drains queued live balls deduplicated by `seq`. If a client holds a stale `since > currentMaxSeq`, the hub emits `sync_reset` and resets the cursor to `currentMaxSeq`.
+This project used **AI coding assistance (Antigravity / Gemini)** during development, with all code reviewed, tested, and verified locally and against GitHub:
 
-2. **How do we stop the AI from inventing stats?**
-   Three layers: (a) all stats (runs, wickets, legal-ball overs, strike rates, economies, fall of wickets) are computed deterministically in code from SQLite; (b) out-of-scope questions are refused by guardrails before hitting the LLM; (c) the LLM only sees the verified JSON snapshot at `temperature: 0`, and a post-generation numeric verifier checks every number in the output against the allowed facts set — automatically falling back to the deterministic DB answer if any ungrounded number appears.
+| Area | How AI Was Used | Human Verification / Guardrails |
+| --- | --- | --- |
+| Scaffolding & Full-Stack Implementation | Generated initial project structure (`server/` Express + `ws` + `node:sqlite`, `client/` React 19 + Vite + Tailwind v4), Docker Compose, Nginx config, and `render.yaml` | Verified via `npm run build`, `npm test` (17/17), `npm run test:verify` (14/14), and live Render `/api/health` + `/api/matches` probes |
+| Bug Fixing & Hardening | Caught and fixed chat rate-limit slot consumption on `422` moderation blocks, `replaying: true` alert suppression, stale `since > maxSeq` `sync_reset` recovery, `web-push` ESM import fix, and split Vercel/Render `VITE_API_URL` config | Added regression tests in `contract.test.js`, `pubsub.test.js`, and `push.test.js` |
+| Runtime AI Features (in-app) | Built `server/src/aiService.js` supporting Gemini / Groq / OpenAI / OpenRouter with strict JSON-only prompts | Enforced deterministic DB stats computation, out-of-scope refusals, post-generation numeric verifier, and local grounded fallback when no API key is configured |
+| Documentation & Repo Hygiene | Drafted `README.md` and `ARCHITECTURE.md` (Mermaid diagrams, data model, trade-offs) | Scanned git files & commit history to confirm zero secrets or `.env`/`.db` files committed |
 
-3. **What breaks first at 100,000 fans?**
-   (a) Single-process OS file descriptors / TCP socket memory and Node event-loop CPU during per-socket `ws.send()` loops; (b) single-writer SQLite lock contention under simultaneous predictions/chat writes; (c) Redis single-channel pub/sub fan-out saturation and replay storms (thundering herd). Mitigation: shard WebSocket hubs horizontally behind L4 load balancers (sticky by edge POP), replace SQLite with Postgres (+ read replicas & connection pool) + Redis Cluster/Streams for replay cache, use hierarchical fan-out (edge relay / SSE/CDN coalescing for read-only score updates), add jittered reconnect backoff, and offload replay batches to CDN-cached `/balls?since=` range chunks.
+---
+
+## Pre-Submission Checklist
+- [x] Required endpoints and WebSocket contract kept exact
+- [x] No secrets, API keys, or `.env` files in repo or git history
+- [x] `README.md` includes setup, `.env.example`, test logins, feature status, and AI usage log
+- [x] `ARCHITECTURE.md` includes system/replay diagrams, ER data model, trade-offs, and 100k scaling plan
+- [ ] Confirm GitHub repo visibility is **Public** and creation date is after brief unlock
+- [ ] Confirm live frontend link (with `VITE_API_URL=https://krikbuzz-5vnu.onrender.com`) opens cleanly in an **incognito window**

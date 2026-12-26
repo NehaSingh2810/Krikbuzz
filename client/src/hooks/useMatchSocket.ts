@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getWsBaseUrl } from '../api';
 import type {
   BallEvent,
   ChatMessage,
@@ -132,8 +133,7 @@ export function useMatchSocket(
       wsRef.current = null;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const base = `${protocol}//${window.location.host}/ws`;
+    const base = getWsBaseUrl();
     const params = new URLSearchParams({ matchId });
     if (isReconnectRef.current && lastSeqRef.current > 0) {
       params.set('since', String(lastSeqRef.current));

@@ -9,6 +9,19 @@ import type {
 const TOKEN_KEY = 'krikbuzz_auth_token';
 const USER_KEY = 'krikbuzz_auth_user';
 
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
+export function getWsBaseUrl(): string {
+  const configured = (import.meta.env.VITE_WS_URL || '').replace(/\/+$/, '');
+  if (configured) return configured.endsWith('/ws') ? configured : `${configured}/ws`;
+  if (API_BASE_URL) {
+    const wsOrigin = API_BASE_URL.replace(/^http/i, 'ws');
+    return `${wsOrigin}/ws`;
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
+}
+
 export function getStoredAuth(): { token: string | null; user: User | null } {
   try {
     const token = localStorage.getItem(TOKEN_KEY);
@@ -52,7 +65,7 @@ async function request<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
   let data: Record<string, unknown> = {};
   try {
     data = await res.json();
